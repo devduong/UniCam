@@ -12,7 +12,7 @@ This directory contains **everything required for the kernel extension (`UniCam.
   2. The script automatically:
      - Checks for Apple build tools (and triggers the *Xcode Command Line Tools* installer if missing).
      - Downloads and SHA-256 verifies the **Intel IPU4P** firmware from Microsoft Update Catalog via [`scripts/extract_ipu_fw.sh`](UniCam/scripts/extract_ipu_fw.sh).
-     - Compresses (`zlib -9`) and embeds the firmware inside `UniCam.kext` via [`scripts/gen_embedded_fw.py`](UniCam/scripts/gen_embedded_fw.py).
+     - Compresses (`zlib -9`) and embeds the firmware inside `UniCam.kext` via [`scripts/gen_embedded_fw.py`](UniCam/scripts/gen_embedded_fw.py) (validated and cached in RAM once at boot).
      - Compiles, ad-hoc signs, validates (`KEXTBUNDLE`, `_kmod_info`, zero-SIMD), and reveals **`UniCam/build/UniCam.kext`** in Finder.
 
 *(Or via Terminal: `make -C UniCam verify`)*
@@ -26,7 +26,7 @@ This directory contains **everything required for the kernel extension (`UniCam.
 - **Required components in `EFI/OC/`** (zero files installed into macOS):
   1. **`EFI/OC/Kexts/Lilu.kext`** (`>= 1.6.7`, recommended `>= 1.7.0`, verified **`1.7.2`**) — first in `Kernel -> Add`.
   2. **`EFI/OC/Kexts/VoodooI2C.kext`** (`>= 2.0`, recommended `>= 2.8+`, verified **`2.9.1`**) with both bundled plugins enabled before it: **`VoodooI2CServices.kext`** (`1.0`) and **`VoodooGPIO.kext`** (`1.1`).
-  3. **`EFI/OC/Kexts/UniCam.kext`** (`1.0.0`) — **must be ordered AFTER `VoodooI2C.kext`** in `Kernel -> Add`.
+  3. **`EFI/OC/Kexts/UniCam.kext`** (`1.0.1`) — **must be ordered AFTER `VoodooI2C.kext`** in `Kernel -> Add`.
   4. **`EFI/OC/ACPI/SSDT-CAM-<Board>.aml`** — generated using the tools in [`../acpi/`](../acpi/README.md).
 
 ---

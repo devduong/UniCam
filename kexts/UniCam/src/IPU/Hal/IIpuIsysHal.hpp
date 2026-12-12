@@ -49,6 +49,7 @@ public:
 
     virtual bool isStreaming() const = 0;
     virtual bool isFwAuthenticated() const = 0;
+    virtual bool hasValidEmbeddedFirmware() const = 0;
 
     virtual IOReturn handleSleep() = 0;
     virtual IOReturn handleWake() = 0;

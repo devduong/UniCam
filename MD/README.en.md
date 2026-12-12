@@ -5,7 +5,7 @@
 **UniCam** enables integrated MIPI CSI-2 webcams built on **Intel Ice Lake IPU4P (`8086:8a19`)** on macOS using a **100% Pure-EFI Zero-Install** architecture:
 - Everything lives inside your **OpenCore EFI** partition (`EFI/OC/ACPI/` + `EFI/OC/Kexts/`).
 - **Zero** user-space apps, background services, LaunchDaemons, or system extensions installed into macOS.
-- Works natively in **Photo Booth**, **FaceTime**, **QuickTime Player**, and web browsers via Apple's built-in `UVCAssistant`, including automatic **white Privacy LED** control and clean S3/S0ix **Sleep/Wake** resume.
+- Works natively in **Photo Booth**, **FaceTime**, **QuickTime Player**, and web browsers via Apple's built-in `UVCAssistant`, including automatic **white Privacy LED** control, boot-time **`$CPD`-validated firmware RAM caching**, and clean S3/S0ix **Sleep/Wake** auto-recovery.
 - Supports multiple OmniVision sensors (**`OV01A10`**, **`OV01A1B`**, **`OV2740`**, **`OV02C10`**, **`OV5693`**, **`OV5675`**) and both power topologies (**Discrete GPIO `INT346F/INT3472`** and **TI `TPS68470` I2C PMIC `UNIC0002`**).
 
 > [!NOTE]
@@ -35,7 +35,7 @@ Only the following files are needed inside your OpenCore EFI partition (`EFI/OC/
 | **`VoodooI2CServices.kext`** *(plugin inside `VoodooI2C.kext`)*<br>`com.alexandred.VoodooI2CServices` | Bundled with `VoodooI2C` | **`1.0`** *(build `1`)* | **`Kernel -> Add` before `VoodooI2C`:** Provides I2C service layer for `VoodooI2C`. |
 | **`VoodooGPIO.kext`** *(plugin inside `VoodooI2C.kext`)*<br>`org.coolstar.VoodooGPIO` | Bundled with `VoodooI2C` | **`1.1`** | **`Kernel -> Add` before `VoodooI2C`:** Intel PCH GPIO controller driver (`INT3455`). |
 | **`VoodooI2C.kext`**<br>`com.alexandred.VoodooI2C` | ABI `>= 2.0`, recommended `>= 2.8` *(`>= 2.9.x` for macOS 15/26)* | **`2.9.1`** | **`Kernel -> Add` right before `UniCam.kext`:** Required to create `VoodooI2CDeviceNub` for the sensor (`UNIC0001`) and PMIC (`UNIC0002`). |
-| **`UniCam.kext`** *(this project)*<br>`com.unicam.UniCam` | **`1.0.0`** | **`1.0.0`** | **`Kernel -> Add` AFTER `VoodooI2C.kext`:** Unified kext handling power/I2C, **embedded IPU4P firmware**, `Q10` SoftISP, and Virtual Built-in UVC. |
+| **`UniCam.kext`** *(this project)*<br>`com.unicam.UniCam` | **`1.0.1`** | **`1.0.1`** | **`Kernel -> Add` AFTER `VoodooI2C.kext`:** Unified kext handling power/I2C, **boot-cached embedded IPU4P firmware**, `Q10` SoftISP, and Virtual Built-in UVC. |
 | **`SSDT-CAM-<Board>.aml`** | Per laptop model | `SSDT-CAM-Dell7390.aml` | **`EFI/OC/ACPI/` (`ACPI -> Add`):** Board-specific GPIO pins, `MCLK`, I2C bus, and MIPI CSI-2 port (created with [`UniCam-SSDT.command`](../acpi/UniCam-SSDT.command)). |
 
 - **BIOS Setting:** Ensure *Camera / Integrated Webcam* is **Enabled**.
@@ -89,6 +89,7 @@ The repository is organized into **2 self-contained folders**, each with a **dou
    - **`ACPI -> Add`**: Add & enable `SSDT-CAM-<Board>.aml` (ensure `SSDT-CAM-DUMP.aml` is disabled).
    - **`Kernel -> Add`**: Ensure load order is **`Lilu.kext`** → **`VoodooI2C.kext`** *(+ plugins)* → **`UniCam.kext`**.
 3. **Reboot** macOS, open **Photo Booth** (or QuickTime / FaceTime), and test **Integrated Webcam HD**.
+4. **FAT32 EFI Integrity Tip (macOS Spotlight):** Create an empty `.metadata_never_index` file at the root of your mounted FAT32 `EFI` volume (and run `dot_clean -m /Volumes/EFI` before ejecting) so macOS Spotlight never overwrites kext clusters on FAT32. After booting, `ioreg -r -n UniCamBridgeService -d 1` reports `UniCamEmbeddedFwValid = Yes` and `UniCamStatus = "ready"` *(or `"degraded_corrupt_fw"` if the kext binary on EFI was damaged and needs re-copying)*.
 
 #### OpenCore Boot Arguments (`boot-args`) for Testing & Safety
 

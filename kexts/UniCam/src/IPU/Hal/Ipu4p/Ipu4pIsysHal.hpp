@@ -58,6 +58,7 @@ public:
 
     virtual bool isStreaming() const APPLE_KEXT_OVERRIDE { return streaming_; }
     virtual bool isFwAuthenticated() const APPLE_KEXT_OVERRIDE { return fwAuthenticated_; }
+    virtual bool hasValidEmbeddedFirmware() const APPLE_KEXT_OVERRIDE { return embeddedFwValid_; }
 
     virtual IOReturn handleSleep() APPLE_KEXT_OVERRIDE;
     virtual IOReturn handleWake() APPLE_KEXT_OVERRIDE;
@@ -101,6 +102,7 @@ private:
     int32_t allocFwMsg();
     void freeFwMsg(uint32_t idx);
     void freeFirmwareBuffers();
+    bool ensureEmbeddedFirmwareCached();
 
     IOPCIDevice *pciDevice_;
     volatile uint8_t *bar0_;
@@ -122,6 +124,9 @@ private:
     bool initialized_;
     bool fwLoaded_;
     bool fwAuthenticated_;
+    IOBufferMemoryDescriptor *cachedEmbeddedFwDesc_;
+    uint32_t cachedEmbeddedFwSize_;
+    bool embeddedFwValid_;
     bool isysPowered_;
     bool streaming_;
     bool streamOpened_;

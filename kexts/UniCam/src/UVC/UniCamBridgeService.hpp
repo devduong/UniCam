@@ -60,6 +60,7 @@ private:
     bool testMode_ = false;
     bool betaBootArg_ = false;
     bool loggedDormant_ = false;
+    bool loggedCorruptFw_ = false;
     volatile bool stopping_ = false;
     bool uvcAttached_ = false;
 

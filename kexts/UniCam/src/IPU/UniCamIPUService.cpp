@@ -117,6 +117,7 @@ bool UniCamIPUService::init(OSDictionary *dictionary) {
     stopping_ = false;
     hwStreaming_ = false;
     sleepSuspended_ = false;
+    embeddedFwValid_ = false;
     return true;
 }
 
@@ -477,6 +478,9 @@ bool UniCamIPUService::start(IOService *provider) {
         return false;
     }
 
+    embeddedFwValid_ = hal_->hasValidEmbeddedFirmware();
+    setProperty("UniCamEmbeddedFwValid", embeddedFwValid_ ? kOSBooleanTrue : kOSBooleanFalse);
+
     ispLock_ = IOLockAlloc();
     softIsp_ = new UniCamSoftISP();
     if (!ispLock_ || !softIsp_) {
@@ -795,15 +799,18 @@ IOReturn UniCamIPUService::gatedActionTrampoline(OSObject *owner,
             self->commandGate_->commandWakeup(&self->frameWaitChannel_, false);
             return self->hal_->handleSleep();
 
-        case kOpWake:
-            self->sleepSuspended_ = false;
+        case kOpWake: {
             self->ensurePciD0AndBars();
-            return self->hal_->handleWake();
+            const IOReturn ret = self->hal_->handleWake();
+            self->sleepSuspended_ = false;
+            return ret;
+        }
 
         case kOpTeardown:
             self->stopping_ = true;
             self->sleepSuspended_ = true;
             self->hwStreaming_ = false;
+            self->embeddedFwValid_ = false;
             if (self->irqSource_) {
                 self->irqSource_->disable();
             }

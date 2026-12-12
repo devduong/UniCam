@@ -31,6 +31,7 @@ public:
     static UniCamIPUService *copySharedInstance();
     bool isSleepSuspended() const { return sleepSuspended_; }
     bool isHardwareStreaming() const { return !stopping_ && hwStreaming_; }
+    bool hasValidEmbeddedFirmware() const { return !stopping_ && embeddedFwValid_; }
 
     IOReturn getInfo(UniCamIpuHwInfo *outInfo);
     IOReturn getDiagnostics(UniCamIpuDiag *outDiag);
@@ -111,6 +112,7 @@ private:
     volatile bool stopping_;
     volatile bool hwStreaming_;
     volatile bool sleepSuspended_;
+    bool embeddedFwValid_;
 };
 
 #endif /* UNICAM_IPU_SERVICE_HPP */

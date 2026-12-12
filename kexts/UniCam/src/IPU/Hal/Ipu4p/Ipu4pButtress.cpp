@@ -8,12 +8,11 @@ namespace ipu4p {
 namespace {
 
 constexpr uint32_t kButtressPowerTimeoutUs    = 500000U;   /* 500 ms (matches iacamera64.sys) */
-constexpr uint32_t kButtressIpcValidityUs     = 1000000U;  /* 1 s */
 constexpr uint32_t kButtressIpcTxTimeoutUs    = 1000000U;  /* 1 s */
 constexpr uint32_t kButtressBootloadTimeoutUs = 5000000U;  /* 5 s */
 constexpr uint32_t kButtressAuthTimeoutUs     = 10000000U; /* 10 s */
 constexpr uint32_t kButtressTscTimeoutUs      = 5000U;     /* 5 ms */
-constexpr uint32_t kButtressIpcResetRetry     = 2000U;
+constexpr uint32_t kButtressIpcResetRetry     = 800U;
 constexpr uint32_t kButtressCseResetOuter     = 4U;
 
 struct QosLutTriplet {
@@ -454,7 +453,11 @@ IOReturn Ipu4pButtress::ipcReset() {
         mmioWrite32(bar0_, kBtrsRegIu2CseCsr, entry);
 
         for (uint32_t retries = 0; retries <= kButtressIpcResetRetry; ++retries) {
-            IODelay(400);
+            if (retries < 25U) {
+                IODelay(200);
+            } else {
+                IOSleep(1);
+            }
             val = mmioRead32(bar0_, kBtrsRegCse2IuCsr);
             if (val == 0xFFFFFFFFU) {
                 return kIOReturnNotReady;
@@ -495,8 +498,7 @@ IOReturn Ipu4pButtress::ipcReset() {
 
 IOReturn Ipu4pButtress::ipcValidityOpen() {
     mmioWrite32(bar0_, kBtrsRegIu2CseCsr, kBtrsCsrAssertedRegValidReq);
-    const uint32_t maxIters = kButtressIpcValidityUs / 200U;
-    for (uint32_t i = 0; i < maxIters; ++i) {
+    for (uint32_t i = 0; i < 1050U; ++i) {
         const uint32_t val = mmioRead32(bar0_, kBtrsRegCse2IuCsr);
         if (val == 0xFFFFFFFFU) {
             return kIOReturnNotReady;
@@ -504,7 +506,11 @@ IOReturn Ipu4pButtress::ipcValidityOpen() {
         if (val & kBtrsCsrAckedRegValid) {
             return kIOReturnSuccess;
         }
-        IODelay(200);
+        if (i < 50U) {
+            IODelay(200);
+        } else {
+            IOSleep(1);
+        }
     }
     ipcValidityClose();
     return kIOReturnTimeout;

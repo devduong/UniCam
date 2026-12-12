@@ -17,4 +17,4 @@ kern_return_t unicam_stop(kmod_info_t *ki, void *d) {
 }
 }
 
-KMOD_EXPLICIT_DECL(com.unicam.UniCam, "1.0.0", unicam_start, unicam_stop)
+KMOD_EXPLICIT_DECL(com.unicam.UniCam, "1.0.1", unicam_start, unicam_stop)

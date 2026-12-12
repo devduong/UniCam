@@ -5,7 +5,7 @@
 **UniCam** giúp kích hoạt webcam tích hợp MIPI CSI-2 trên nền **Intel Ice Lake IPU4P (`8086:8a19`)** trên macOS theo mô hình **100% Pure-EFI Zero-Install**:
 - Toàn bộ driver nằm gọn trong phân vùng **OpenCore EFI** (`EFI/OC/ACPI/` + `EFI/OC/Kexts/`).
 - **Không** cần cài bất kỳ app, service ngầm, LaunchDaemon hay extension nào vào macOS.
-- Hoạt động trực tiếp trên **Photo Booth**, **FaceTime**, **QuickTime Player**... qua `UVCAssistant` gốc của Apple, tự động bật/tắt **đèn trắng Privacy LED** và phục hồi ổn định sau **Sleep/Wake** (S3/S0ix).
+- Hoạt động trực tiếp trên **Photo Booth**, **FaceTime**, **QuickTime Player**... qua `UVCAssistant` gốc của Apple, tự động bật/tắt **đèn trắng Privacy LED**, **giải nén & xác thực `$CPD` firmware lưu sẵn trên RAM ngay khi boot**, và tự phục hồi ổn định sau **Sleep/Wake** sâu (S3/S0ix).
 - Hỗ trợ nhiều cảm biến OmniVision (**`OV01A10`**, **`OV01A1B`**, **`OV2740`**, **`OV02C10`**, **`OV5693`**, **`OV5675`**) và cả 2 kiểu mạch nguồn phổ biến (**Discrete GPIO `INT346F/INT3472`** và **TI `TPS68470` I2C PMIC `UNIC0002`**).
 
 > [!NOTE]
@@ -35,7 +35,7 @@
 | **`VoodooI2CServices.kext`** *(plugin trong `VoodooI2C.kext`)*<br>`com.alexandred.VoodooI2CServices` | Đi kèm gói `VoodooI2C` | **`1.0`** *(build `1`)* | **`Kernel -> Add` trước `VoodooI2C`:** Cung cấp tầng dịch vụ I2C nội bộ cho `VoodooI2C`. |
 | **`VoodooGPIO.kext`** *(plugin trong `VoodooI2C.kext`)*<br>`org.coolstar.VoodooGPIO` | Đi kèm gói `VoodooI2C` | **`1.1`** | **`Kernel -> Add` trước `VoodooI2C`:** Driver điều khiển bộ GPIO PCH Intel (`INT3455`). |
 | **`VoodooI2C.kext`**<br>`com.alexandred.VoodooI2C` | ABI `>= 2.0`, khuyến nghị `>= 2.8` *(`>= 2.9.x` cho macOS 15/26)* | **`2.9.1`** | **`Kernel -> Add` ngay trước `UniCam.kext`:** Bắt buộc cung cấp `VoodooI2CDeviceNub` cho cảm biến (`UNIC0001`) và PMIC (`UNIC0002`). |
-| **`UniCam.kext`** *(của dự án này)*<br>`com.unicam.UniCam` | **`1.0.0`** | **`1.0.0`** | **`Kernel -> Add` SAU `VoodooI2C.kext`:** Kext hợp nhất điều khiển nguồn/I2C, **đã nhúng sẵn firmware IPU4P**, chạy SoftISP Q10 và giả lập camera UVC chuẩn Apple. |
+| **`UniCam.kext`** *(của dự án này)*<br>`com.unicam.UniCam` | **`1.0.1`** | **`1.0.1`** | **`Kernel -> Add` SAU `VoodooI2C.kext`:** Kext hợp nhất điều khiển nguồn/I2C, **nhúng & cache sẵn firmware IPU4P trên RAM**, chạy SoftISP Q10 và giả lập camera UVC chuẩn Apple. |
 | **`SSDT-CAM-<May>.aml`** | Theo dòng máy | `SSDT-CAM-Dell7390.aml` | **`EFI/OC/ACPI/` (`ACPI -> Add`):** Sơ đồ chân GPIO, `MCLK`, bus I2C và cổng MIPI CSI-2 riêng của máy (tạo bằng [`UniCam-SSDT.command`](../acpi/UniCam-SSDT.command)). |
 
 - **Trong BIOS:** bật mục *Camera / Integrated Webcam* (**Enabled**).
@@ -89,6 +89,7 @@ Dự án được chia gọn thành **2 thư mục tự chứa**, mỗi thư m�
    - **`ACPI -> Add`**: Thêm & bật `SSDT-CAM-<TenMay>.aml` (tắt `SSDT-CAM-DUMP.aml`).
    - **`Kernel -> Add`**: Bảo đảm thứ tự nạp là **`Lilu.kext`** → **`VoodooI2C.kext`** *(+ plugins)* → **`UniCam.kext`**.
 3. **Reboot** macOS, mở **Photo Booth** (hoặc QuickTime / FaceTime) và kiểm tra camera **Integrated Webcam HD**.
+4. **Lưu ý bảo toàn phân vùng EFI FAT32 (macOS Spotlight):** Nên tạo file rỗng `.metadata_never_index` ở thư mục gốc phân vùng `EFI` FAT32 (và chạy `dot_clean -m /Volumes/EFI` trước khi unmount) để tránh Spotlight của macOS ghi đè làm hỏng cluster dữ liệu kext. Sau khi boot, có thể kiểm tra nhanh bằng `ioreg -r -n UniCamBridgeService -d 1` để thấy `UniCamEmbeddedFwValid = Yes` và `UniCamStatus = "ready"` *(nếu báo `"degraded_corrupt_fw"` nghĩa là file kext trên EFI bị lỗi, chỉ cần chép lại bản sạch)*.
 
 #### Các cờ `boot-args` OpenCore khi test & phòng ngừa sự cố
 

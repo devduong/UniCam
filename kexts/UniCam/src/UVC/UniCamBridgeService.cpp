@@ -18,6 +18,9 @@ constexpr uint32_t kDiscoveryIntervalMs = 250;
 constexpr uint32_t kMaxDiscoveryTicks = 40; // 10s
 constexpr uint32_t kDegradedDiscoveryTicks = 12; // 3s
 constexpr uint32_t kMaxYuy2BufferBytes = 1280U * 800U * 2U;
+constexpr uint32_t kFastRecoveryAttempts = 4U;
+constexpr uint32_t kMaxRecoveryAttempts = 16U;
+constexpr uint32_t kPeriodicRetryFallbackFrames = 60U;
 }
 
 bool UniCamBridgeService::init(OSDictionary *dictionary) {
@@ -210,12 +213,14 @@ void UniCamBridgeService::tryAttachServicesAndPublishUvc() {
     }
 
     bool ipuValid = false;
+    bool fwValid = false;
     bool coreValid = false;
     bool sensorSupported = false;
 
     IOLockLock(stateLock_);
     refreshServicesLocked();
     ipuValid = (ipuService_ != nullptr && !ipuService_->isInactive());
+    fwValid = (ipuValid && ipuService_->hasValidEmbeddedFirmware());
     coreValid = (coreService_ != nullptr && !coreService_->isInactive());
     if (coreValid) {
         sensorSupported = coreService_->hasSupportedSensorDriver();
@@ -227,6 +232,11 @@ void UniCamBridgeService::tryAttachServicesAndPublishUvc() {
         }
     }
     IOLockUnlock(stateLock_);
+
+    if (ipuValid && !fwValid && !loggedCorruptFw_) {
+        loggedCorruptFw_ = true;
+        IOLog("UniCam: ERROR — embedded IPU4P firmware failed boot validation; re-deploy UniCam.kext to EFI\n");
+    }
 
     const bool fullHwReady = (ipuValid && sensorSupported);
     const bool allowDiagUvc = testMode_ || (debugLog_ && ipuValid);
@@ -264,17 +274,21 @@ void UniCamBridgeService::updateRegistryStatus() {
     bool coreValid = false;
     bool sensorSupported = false;
     bool ipuValid = false;
+    bool fwValid = false;
     if (stateLock_ != nullptr) {
         IOLockLock(stateLock_);
         coreValid = (coreService_ != nullptr && !coreService_->isInactive());
         sensorSupported = (coreValid && coreService_->hasSupportedSensorDriver());
         ipuValid = (ipuService_ != nullptr && !ipuService_->isInactive());
+        fwValid = (ipuValid && ipuService_->hasValidEmbeddedFirmware());
         IOLockUnlock(stateLock_);
     }
 
     const char *statusStr = "waiting_dependencies";
     if (streamingActive_) {
         statusStr = "streaming";
+    } else if (uvcAttached_ && ipuValid && !fwValid) {
+        statusStr = "degraded_corrupt_fw";
     } else if (uvcAttached_ && ipuValid && sensorSupported) {
         statusStr = "ready";
     } else if (uvcAttached_) {
@@ -293,6 +307,7 @@ void UniCamBridgeService::updateRegistryStatus() {
     setProperty("UniCamCoreReady", coreValid ? kOSBooleanTrue : kOSBooleanFalse);
     setProperty("UniCamSensorSupported", sensorSupported ? kOSBooleanTrue : kOSBooleanFalse);
     setProperty("UniCamIPUReady", ipuValid ? kOSBooleanTrue : kOSBooleanFalse);
+    setProperty("UniCamEmbeddedFwValid", fwValid ? kOSBooleanTrue : kOSBooleanFalse);
     setProperty("UniCamUvcAttached", uvcAttached_ ? kOSBooleanTrue : kOSBooleanFalse);
     setProperty("UniCamStreaming", streamingActive_ ? kOSBooleanTrue : kOSBooleanFalse);
     setProperty("UniCamWidth", streamWidth_, 32);
@@ -596,6 +611,7 @@ void UniCamBridgeService::runStreamWorker() {
     uint32_t consecutiveTimeouts = 0;
     uint32_t streamHwFrames = 0;
     uint32_t recoveryAttempts = 0;
+    uint32_t fallbackSinceLastRetry = 0;
     bool triedShiftedTiming = false;
 
     while (!workerStopRequested_ && !stopping_) {
@@ -603,6 +619,7 @@ void UniCamBridgeService::runStreamWorker() {
             pipelineRunning_ = false;
             consecutiveTimeouts = 0;
             recoveryAttempts = 0;
+            fallbackSinceLastRetry = 0;
             triedShiftedTiming = false;
             IOSleep(25);
             continue;
@@ -614,19 +631,26 @@ void UniCamBridgeService::runStreamWorker() {
 
         const bool hwStreamingNow = (ipu != nullptr && ipu->isHardwareStreaming());
         const bool canStartHw = (ipu != nullptr && core != nullptr && core->hasSupportedSensorDriver());
+        const bool fwValid = (ipu != nullptr && ipu->hasValidEmbeddedFirmware());
+        const bool allowAttempt = (!fwValid && !testMode_)
+            ? (recoveryAttempts < 1U)
+            : (recoveryAttempts < kFastRecoveryAttempts ||
+               (recoveryAttempts < kMaxRecoveryAttempts &&
+                fallbackSinceLastRetry >= kPeriodicRetryFallbackFrames));
 
         if ((!pipelineRunning_ || !hwStreamingNow) &&
             canStartHw &&
-            recoveryAttempts < 4U &&
+            allowAttempt &&
             stateLock_ != nullptr) {
-            if (recoveryAttempts > 0U) {
-                IOSleep(150);
+            if (recoveryAttempts > 0U && recoveryAttempts < kFastRecoveryAttempts) {
+                IOSleep(200);
                 if (workerStopRequested_ || stopping_ || isHardwareSleepSuspended()) {
                     if (core) core->release();
                     if (ipu) ipu->release();
                     continue;
                 }
             }
+            fallbackSinceLastRetry = 0;
             IOLockLock(stateLock_);
             stopPipelineLocked();
             const IOReturn recRet = startPipelineLocked(triedShiftedTiming ? 1280U : 0U);
@@ -685,6 +709,7 @@ void UniCamBridgeService::runStreamWorker() {
                     haveFrame = true;
                     consecutiveTimeouts = 0;
                     recoveryAttempts = 0;
+                    fallbackSinceLastRetry = 0;
                     streamHwFrames++;
                     hwFramesDelivered_++;
                     if (stats.aeUpdated != 0 && core != nullptr && core->hasSupportedSensorDriver()) {
@@ -728,6 +753,7 @@ void UniCamBridgeService::runStreamWorker() {
             haveFrame = true;
             inFallback = true;
             fallbackFramesDelivered_++;
+            fallbackSinceLastRetry++;
         }
 
         if (core) core->release();

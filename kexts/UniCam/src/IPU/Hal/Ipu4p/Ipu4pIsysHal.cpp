@@ -39,6 +39,9 @@ Ipu4pIsysHal::Ipu4pIsysHal()
       initialized_(false),
       fwLoaded_(false),
       fwAuthenticated_(false),
+      cachedEmbeddedFwDesc_(nullptr),
+      cachedEmbeddedFwSize_(0U),
+      embeddedFwValid_(false),
       isysPowered_(false),
       streaming_(false),
       streamOpened_(false),
@@ -115,12 +118,14 @@ bool Ipu4pIsysHal::init(IOPCIDevice *pciDevice,
 
     activeDmaMode_ = IpuDmaBuffer::resolveDmaMode(pciDevice_, kUniCamIpuDmaAuto, &hasIommuParent_);
     buttress_.init(bar0_);
+    (void)ensureEmbeddedFirmwareCached();
 
     initialized_ = true;
-    IOLog("UniCamIPU: IPU4P HAL initialized (BAR0=0x%llx len=%lluKB secure=%u auth=%u dmaMode=%u iommu=%u)\n",
+    IOLog("UniCamIPU: IPU4P HAL initialized (BAR0=0x%llx len=%lluKB secure=%u auth=%u fwValid=%u dmaMode=%u iommu=%u)\n",
           bar0Phys_, bar0Len_ / 1024ULL,
           buttress_.isSecureMode() ? 1U : 0U,
           buttress_.isAuthDone() ? 1U : 0U,
+          embeddedFwValid_ ? 1U : 0U,
           activeDmaMode_, hasIommuParent_ ? 1U : 0U);
     return true;
 }
@@ -145,6 +150,12 @@ void Ipu4pIsysHal::cleanup() {
     }
     detachRingBuffer();
     freeFirmwareBuffers();
+    if (cachedEmbeddedFwDesc_) {
+        cachedEmbeddedFwDesc_->release();
+        cachedEmbeddedFwDesc_ = nullptr;
+    }
+    cachedEmbeddedFwSize_ = 0U;
+    embeddedFwValid_ = false;
     isysBase_ = nullptr;
     psysBase_ = nullptr;
     bar0_ = nullptr;
@@ -376,23 +387,52 @@ void Ipu4pIsysHal::powerDownIsysAndCloseSyscom() {
     isysPowered_ = false;
 }
 
-IOReturn Ipu4pIsysHal::bootEmbeddedFirmware(uint32_t requestedDmaMode,
-                                            UniCamIpuBootReport *outReport) {
+bool Ipu4pIsysHal::ensureEmbeddedFirmwareCached() {
+    if (embeddedFwValid_ && cachedEmbeddedFwDesc_ != nullptr && cachedEmbeddedFwSize_ != 0U) {
+        return true;
+    }
+    if (cachedEmbeddedFwDesc_ != nullptr) {
+        cachedEmbeddedFwDesc_->release();
+        cachedEmbeddedFwDesc_ = nullptr;
+    }
+    cachedEmbeddedFwSize_ = 0U;
+    embeddedFwValid_ = false;
+
     IOBufferMemoryDescriptor *fwDesc = nullptr;
     uint32_t fwSize = 0U;
     if (!decompressEmbeddedIpu4pFw(&fwDesc, &fwSize) || !fwDesc) {
-        if (outReport) {
-            memset(outReport, 0, sizeof(*outReport));
-            outReport->stepFailed = kUniCamIpuBootStepInvalidCpd;
-            outReport->statusRet = kIOReturnNoMemory;
-        }
-        return kIOReturnNoMemory;
+        return false;
     }
 
     const uint8_t *fwPtr = static_cast<const uint8_t *>(fwDesc->getBytesNoCopy());
-    const IOReturn ret = bootFirmware(fwPtr, fwSize, requestedDmaMode, outReport);
-    fwDesc->release();
-    return ret;
+    CpdParseInfo parsed {};
+    if (!fwPtr || !Ipu4pCpd::validateCpdFile(fwPtr, fwSize, &parsed)) {
+        IOLog("UniCamIPU: Embedded firmware failed $CPD validation (%u bytes)\n", fwSize);
+        fwDesc->release();
+        return false;
+    }
+
+    cachedEmbeddedFwDesc_ = fwDesc;
+    cachedEmbeddedFwSize_ = fwSize;
+    embeddedFwValid_ = true;
+    IOLog("UniCamIPU: Cached embedded IPU4P $CPD firmware (%u bytes, date=0x%08x, %u components)\n",
+          fwSize, parsed.fwPkgDate, parsed.componentCount);
+    return true;
+}
+
+IOReturn Ipu4pIsysHal::bootEmbeddedFirmware(uint32_t requestedDmaMode,
+                                            UniCamIpuBootReport *outReport) {
+    if (!ensureEmbeddedFirmwareCached()) {
+        if (outReport) {
+            memset(outReport, 0, sizeof(*outReport));
+            outReport->stepFailed = kUniCamIpuBootStepInvalidCpd;
+            outReport->statusRet = kIOReturnInvalid;
+        }
+        return kIOReturnInvalid;
+    }
+
+    const uint8_t *fwPtr = static_cast<const uint8_t *>(cachedEmbeddedFwDesc_->getBytesNoCopy());
+    return bootFirmware(fwPtr, cachedEmbeddedFwSize_, requestedDmaMode, outReport);
 }
 
 IOReturn Ipu4pIsysHal::bootFirmware(const uint8_t *cpdData,
