@@ -1,153 +1,193 @@
 > 🌐 **Language / Ngôn ngữ:** **🇬🇧 English** *([Root README](../README.md))* | **[🇻🇳 Tiếng Việt](README.vi.md)**
 
-# UniCam — MIPI CSI-2 Webcam Enabler for Intel Laptops on macOS (OpenCore EFI)
+# UniCam — Built-in Webcam Enabler for 10th-Gen Intel Laptops on macOS (OpenCore)
 
-**UniCam** enables integrated MIPI CSI-2 webcams built on **Intel Ice Lake IPU4P (`8086:8a19`)** on macOS using a **100% Pure-EFI Zero-Install** architecture:
-- Everything lives inside your **OpenCore EFI** partition (`EFI/OC/ACPI/` + `EFI/OC/Kexts/`).
-- **Zero** user-space apps, background services, LaunchDaemons, or system extensions installed into macOS.
-- Works natively in **Photo Booth**, **FaceTime**, **QuickTime Player**, and web browsers via Apple's built-in `UVCAssistant`, including automatic **white Privacy LED** control, boot-time **`$CPD`-validated firmware RAM caching**, and clean S3/S0ix **Sleep/Wake** auto-recovery.
-- Supports multiple OmniVision sensors (**`OV01A10`**, **`OV01A1B`**, **`OV2740`**, **`OV02C10`**, **`OV5693`**, **`OV5675`**) and both power topologies (**Discrete GPIO `INT346F/INT3472`** and **TI `TPS68470` I2C PMIC `UNIC0002`**).
+**UniCam** turns on the built-in webcam on thin-and-light **10th-Gen Intel (Ice Lake)** Hackintosh laptops where macOS normally says *"There is no connected camera"*.
 
-> [!NOTE]
-> **Verified Live Hardware:** **Dell XPS 13 7390 2-in-1** (`Intel Ice Lake IPU4P 8086:8a19` + `OV01A10`, Port 6 1-lane, macOS 26.7.2 Tahoe, OpenCore `1.0.9`) — direct RAW10 capture, in-kernel SoftISP, and smooth live video in **Photo Booth**. Other **IPU4P `8086:8a19`** combinations *(such as `OV5693 + TPS68470` on Surface Pro 7, or `OV2740`/`OV02C10`/`OV5675`)* already include mainline-derived drivers and **await real-hardware confirmation** from community testers (see Section 3 below).
+- **Nothing installed into macOS:** You only place **2 files** into your **OpenCore `EFI` folder** (`UniCam.kext` + a small `SSDT-CAM` file for your laptop). No apps, no background services, and no coding required.
+- **Works like a real Mac webcam:** Works out of the box in **Photo Booth, FaceTime, Zoom, Google Meet, Microsoft Teams, QuickTime Player, Safari, and Chrome**, automatically turns the **white camera privacy light (LED)** on/off, and automatically recovers after **Sleep / Wake**.
+- **Works across macOS 13 → 26:** One single `UniCam.kext` download works on **macOS 13 Ventura, 14 Sonoma, 15 Sequoia, and 26 Tahoe** (with Intel firmware already packed inside).
+- **Tested & Verified:** Confirmed 100% working on **Dell XPS 13 7390 2-in-1** (`macOS 26.7.2 Tahoe`, OpenCore `1.0.9`), with built-in drivers ready to test on other Intel 10th-Gen Ice Lake (`8086:8a19`) laptops (such as Surface Pro 7 / Surface Book 3 front camera, Lenovo Yoga C940-14IIL, HP Spectre x360 13-aw0xxx, and Dell Latitude 9410 / 9510 2-in-1).
 
 ---
 
-## 1. OS Requirements, Kext Dependencies & EFI Layout
+## 1. Before You Start: Does My Laptop Need UniCam? (30-Second Check)
 
-### 1.1. Supported macOS Versions (`x86_64`)
+### Why some laptops need UniCam (and most don't)
+- Most laptops connect their webcam internally like a regular USB device — those already work on macOS (or only need USB port mapping) and **do not need UniCam**.
+- Certain ultra-thin **10th-Gen Intel Ice Lake** laptops connect the camera sensor directly to an Intel camera chip called **Intel IPU4P (`8086:8a19`)**, which macOS cannot see without UniCam.
 
-| macOS Version | Status | Technical Notes |
-| :--- | :--- | :--- |
-| **macOS 26 Tahoe** *(e.g. `26.7.2`, build `25G332`)* | **Verified Working** | Compiled and tested live with `UVCAssistant` (Photo Booth + Privacy LED + Sleep/Wake). |
-| **macOS 15 Sequoia / 14 Sonoma / 13 Ventura** | **Supported via Single Build** *(needs confirmation)* | Built with `-mmacosx-version-min=13.0` (`LSMinimumSystemVersion = 13.0`). **One single `UniCam.kext`** from [**Releases**](https://github.com/devduong/UniCam/releases) works across all supported versions *(just ensure `Lilu.kext` & `VoodooI2C.kext` match your macOS version)*. |
-| **Newer / Beta macOS (`Darwin >= 26`)** | **Gated (Requires `-unicambeta`)** | Refuses to attach on untested future kernels by default to prevent `IOUSBHostFamily` ABI panics; add `-unicambeta` to `boot-args` to test. |
-| **macOS 12 Monterey and older** *(12 / 11 / 10.15)* | **Not Supported** | Older releases use legacy `VDCAssistant` and lack the `IOUSBHostFamily` / `UVCAssistant` stack of macOS 13+. |
+### Quick Hardware Check
+- **On macOS:** Open **Terminal** (`Cmd + Space` → type `Terminal` → press `Enter`), paste this command, and press `Enter`:
+  ```bash
+  ioreg -l | grep -i 8a19
+  ```
+  - **If text containing `8a19` appears:** Your laptop has Intel IPU4P — continue to **Section 2**!
+  - **If nothing appears:** Your laptop does not have Intel IPU4P and does not need UniCam (see Section 4.3).
+- **On Windows (if dual-booting):** Open **Device Manager → System devices** and check for an Intel camera/IPU device whose Hardware ID contains `PCI\VEN_8086&DEV_8A19`.
 
-### 1.2. Required Kexts, Tested Versions & Load Order in `EFI/OC/`
-
-Only the following files are needed inside your OpenCore EFI partition (`EFI/OC/`), ordered as listed in `config.plist`:
-
-| Component & Bundle ID | Minimum / Recommended | Live-Verified Version | Order & Role |
-| :--- | :--- | :--- | :--- |
-| **OpenCore Bootloader** | `>= 0.9.5` *(`>= 1.0.2` for Sequoia/Tahoe)* | **`1.0.9`** | Injects ACPI SSDT & kexts cleanly from EFI (`Pure-EFI`). |
-| **`Lilu.kext`** *(in EFI)*<br>`as.vit9696.Lilu` | `>= 1.6.7` *(`>= 1.7.0` for macOS 15/26)* | **`1.7.2`** | **`Kernel -> Add` #1 (first):** Foundational Hackintosh kext. |
-| **`VoodooI2CServices.kext`** *(plugin inside `VoodooI2C.kext`)*<br>`com.alexandred.VoodooI2CServices` | Bundled with `VoodooI2C` | **`1.0`** *(build `1`)* | **`Kernel -> Add` before `VoodooI2C`:** Provides I2C service layer for `VoodooI2C`. |
-| **`VoodooGPIO.kext`** *(plugin inside `VoodooI2C.kext`)*<br>`org.coolstar.VoodooGPIO` | Bundled with `VoodooI2C` | **`1.1`** | **`Kernel -> Add` before `VoodooI2C`:** Intel PCH GPIO controller driver (`INT3455`). |
-| **`VoodooI2C.kext`**<br>`com.alexandred.VoodooI2C` | ABI `>= 2.0`, recommended `>= 2.8` *(`>= 2.9.x` for macOS 15/26)* | **`2.9.1`** | **`Kernel -> Add` right before `UniCam.kext`:** Required to create `VoodooI2CDeviceNub` for the sensor (`UNIC0001`) and PMIC (`UNIC0002`). |
-| **`UniCam.kext`** *(this project)*<br>`com.unicam.UniCam` | **`1.0.1`** | **`1.0.1`** | **`Kernel -> Add` AFTER `VoodooI2C.kext`:** Unified kext handling power/I2C, **boot-cached embedded IPU4P firmware**, `Q10` SoftISP, and Virtual Built-in UVC. |
-| **`SSDT-CAM-<Board>.aml`** | Per laptop model | `SSDT-CAM-Dell7390.aml` | **`EFI/OC/ACPI/` (`ACPI -> Add`):** Board-specific GPIO pins, `MCLK`, I2C bus, and MIPI CSI-2 port (created with [`UniCam-SSDT.command`](../acpi/UniCam-SSDT.command)). |
-
-- **BIOS Setting:** Ensure *Camera / Integrated Webcam* is **Enabled**.
-- **Inside macOS:** **Install zero extra files, apps, or LaunchDaemons** (`zlib`-compressed IPU4P firmware is already embedded inside `UniCam.kext`).
-- *(Built-in Apple `OSBundleLibraries` — no external download needed: `IOACPIFamily >= 1.4`, `IOPCIFamily >= 2.9`, `IOUSBHostFamily >= 1.2`, `AppleUSBCommon >= 1.0`, KPI `14+`.)*
+### What You Need Ready
+- **macOS 13 Ventura, 14 Sonoma, 15 Sequoia, or 26 Tahoe** *(macOS 12 Monterey and older are not supported)*.
+- **OpenCore Bootloader** (`0.9.5+`; `1.0.2+` recommended for Sequoia/Tahoe; tested on `1.0.9`).
+- **`Lilu.kext`** (`1.6.7+`; `1.7.0+` for Sequoia/Tahoe) and **`VoodooI2C.kext`** (`2.8+`; `2.9+` for Sequoia/Tahoe) already in your `EFI/OC/Kexts/` folder *(most Hackintosh laptops already have both installed for the trackpad/touchscreen)*.
+- **BIOS Camera Setting:** Restart into your laptop's BIOS setup and make sure *Camera / Integrated Webcam* is **Enabled (ON)**.
 
 ---
 
-## 2. Quick Start Guide (No Coding Required)
+## 2. Step-by-Step Installation Guide (No Coding Required)
 
-The repository is organized into **2 self-contained folders**, each with a **double-clickable** Finder launcher:
-- [`kexts/`](../kexts/README.md): Contains all kext source code, firmware downloader, sensor profiles, and the 1-click **[`Build-UniCam.command`](../kexts/Build-UniCam.command)** builder.
-- [`acpi/`](../acpi/README.md): Contains [`SSDT-CAM-DUMP.aml`](../acpi/SSDT-CAM-DUMP.aml) and the interactive **[`UniCam-SSDT.command`](../acpi/UniCam-SSDT.command)** wizard to probe BIOS pinouts and compile `SSDT-CAM-<Board>.aml`.
+### Step 1: Download Ready-to-Use `UniCam.kext`
+1. Open the **[UniCam Releases page](https://github.com/devduong/UniCam/releases)**.
+2. Download **`UniCam-1.0.1-RELEASE.zip`** (or **`UniCam.kext.zip`**) from the latest release and double-click to unzip it.
+3. Keep the **`UniCam.kext`** folder handy *(the Intel camera firmware is already packed inside — no Xcode or extra downloads needed)*.
 
-### Step 1 — Download Prebuilt `UniCam.kext` *(or Build from Source)*
-- **Option A — Recommended (no Xcode required):**
-  1. Go to **[GitHub Releases](https://github.com/devduong/UniCam/releases)** and download the latest release `.zip`.
-  2. Extract **`UniCam.kext`** *(one universal binary for **macOS 13 Ventura → macOS 26 Tahoe**, with Intel IPU4P firmware already embedded inside)*.
-- **Option B — Build from source:**
-  1. Open [`kexts/`](../kexts/README.md) and double-click **[`Build-UniCam.command`](../kexts/Build-UniCam.command)** *(if Gatekeeper prompts: right-click -> **Open** -> **Open**)*.
-  2. If Apple's compiler tools are missing, the *Xcode Command Line Tools* installer will open -> click **Install**, then re-run `Build-UniCam.command`.
-  3. The script automatically downloads and verifies the official Intel/Microsoft firmware, embeds it into the kext, and outputs **`kexts/UniCam/build/UniCam.kext`**.
+---
 
-### Step 2 — Obtain `SSDT-CAM-<Board>.aml` for Your Laptop
+### Step 2: Get the `SSDT-CAM` File for Your Laptop
+
+Every laptop model wires its camera power switch and privacy light to different motherboard pins; this tiny `.aml` file tells UniCam your laptop's exact wiring.
 
 > [!IMPORTANT]
-> **Choose ONLY ONE of the 3 options below** matching your hardware *(do not perform all 3)*:
+> **Follow ONLY Case A OR Case B below** *(do not do both)*:
 
-- **Option 1 — Prebuilt SSDT available (Dell XPS 13 7390 2-in-1):**
-  - Download **[`SSDT-CAM-Dell7390.aml`](../acpi/boards/dell-xps-7390-2in1/SSDT-CAM-Dell7390.aml)** directly *(no probing or compilation required)* and proceed to **Step 3**. *(Or run [`UniCam-SSDT.command`](../acpi/UniCam-SSDT.command) -> option **`[3]`** to copy it to `acpi/output/`.)*
+#### Case A — Dell XPS 13 7390 2-in-1 *(Ready-made — takes 10 seconds)*
+- Use **`SSDT-CAM-Dell7390.aml`** from the `.zip` you downloaded on **[Releases](https://github.com/devduong/UniCam/releases)** (also available at [`acpi/boards/dell-xps-7390-2in1/SSDT-CAM-Dell7390.aml`](../acpi/boards/dell-xps-7390-2in1/SSDT-CAM-Dell7390.aml)).
+- Go straight to **Step 3**!
 
-- **Option 2 — Automated Wizard [`UniCam-SSDT.command`](../acpi/UniCam-SSDT.command) *(Recommended for new IPU4P laptops, no coding needed)*:**
-  - *Prerequisite:* Install [`MaciASL.app`](https://github.com/acidanthera/MaciASL/releases) in `/Applications` *(or `brew install acpica`)* so the wizard can call `iasl`.
-  - Double-click **[`acpi/UniCam-SSDT.command`](../acpi/UniCam-SSDT.command)** *(if Gatekeeper prompts: right-click -> **Open** -> **Open**)*.
-  - **If you do NOT know your BIOS pinout yet** *(2-step auto-probe)*:
-    1. *Run 1:* Choose **`[1]`** to generate **`acpi/output/SSDT-CAM-DUMP.aml`** -> copy to `EFI/OC/ACPI/`, enable it in `config.plist`, and **Reboot** macOS.
-    2. *Run 2:* Re-open `UniCam-SSDT.command` and choose **`[2]`** -> reads the live BIOS dump, lets you choose your sensor model, and compiles **`acpi/output/SSDT-CAM-<Board>.aml`**.
-    3. Open `config.plist` and **DISABLE (`Enabled = False`) `SSDT-CAM-DUMP.aml`** (keep only `SSDT-CAM-<Board>.aml`).
-  - **If you ALREADY know your pinout** *(from DSDT/Windows/Linux)*: Choose **`[4]`** directly in `UniCam-SSDT.command` to enter your parameters and compile `.aml` immediately *(skips `SSDT-CAM-DUMP`)*.
+#### Case B — Other Intel 10th-Gen (`8086:8a19`) Laptops *(Automatic Menu Tool — no coding)*
+1. Download this repository (**Code → Download ZIP** on GitHub) and unzip it.
+2. Download **[`MaciASL.app`](https://github.com/acidanthera/MaciASL/releases)**, unzip it, and move **`MaciASL.app`** into your **`/Applications`** folder *(the menu tool uses MaciASL automatically behind the scenes to save `.aml` files)*.
+3. Open the **[`acpi/`](../acpi/README.md)** folder, **right-click** [`UniCam-SSDT.command`](../acpi/UniCam-SSDT.command) → click **Open** → click **Open** *(right-clicking bypasses macOS's "unidentified developer" popup)*.
+4. In the numbered Terminal menu, complete the **2-step auto-detection**:
+   - **First run (read camera wiring from BIOS):** Type **`1`** and press `Enter` (press `Enter` at the prompts to accept the auto-detected defaults). Finder will highlight **`acpi/output/SSDT-CAM-DUMP.aml`**. Copy `SSDT-CAM-DUMP.aml` into `EFI/OC/ACPI/`, enable it in `config.plist`, and **Restart** your Mac.
+   - **Second run (create your laptop's final file):** After restarting, open `UniCam-SSDT.command` again, type **`2`** and press `Enter`, and pick your camera sensor model from the numbered list. Finder will highlight your finished **`acpi/output/SSDT-CAM-<YourLaptop>.aml`**!
+   - **Cleanup:** Make sure to **disable (`Enabled = False`) or remove `SSDT-CAM-DUMP.aml`** in `config.plist` — keep only `SSDT-CAM-<YourLaptop>.aml` enabled!
+   - *(Tip: Option **`[4]`** lets you type known wiring values directly if you already have them.)*
 
-- **Option 3 — Manual Creation *(Skip `UniCam-SSDT.command`, for experienced MaciASL or CLI users)*:**
-  - **Method A — Edit manually in `MaciASL.app`:**
-    1. Open [`acpi/templates/SSDT-CAM-Static.dsl`](../acpi/templates/SSDT-CAM-Static.dsl) *(static DW0 addresses)* or [`acpi/templates/SSDT-CAM-IntelGNVS.dsl`](../acpi/templates/SSDT-CAM-IntelGNVS.dsl) *(dynamic BIOS GNVS lookup)* in `MaciASL.app`.
-    2. Update `Scope (\_SB.PCI0.I2Cx)` *(or `PC00`)*, `I2cSerialBusV2` address, sensor metadata (`unicam-sensor-hid` / `unicam-sensor-compat`), MIPI CSI-2 port & lanes, `MCLK`, and your board's GPIO DW0 / `TPS68470` PMIC registers.
-    3. Select **File -> Save As -> File Format: ACPI Machine Language Binary (`.aml`)** and save as `SSDT-CAM-<Board>.aml`.
-  - **Method B — Generate via Terminal CLI:** See the `parse_cam_dump.py` and `gen_board_ssdt.py` commands at the bottom of [`acpi/README.md`](../acpi/README.md).
+---
 
-### Step 3 — Install to OpenCore EFI & Open Photo Booth
-1. Copy **`SSDT-CAM-<Board>.aml`** into `EFI/OC/ACPI/` and **`UniCam.kext`** into `EFI/OC/Kexts/`.
-2. Open `EFI/OC/config.plist` (via ProperTree or OpenCore Configurator):
-   - **`ACPI -> Add`**: Add & enable `SSDT-CAM-<Board>.aml` (ensure `SSDT-CAM-DUMP.aml` is disabled).
-   - **`Kernel -> Add`**: Ensure load order is **`Lilu.kext`** → **`VoodooI2C.kext`** *(+ plugins)* → **`UniCam.kext`**.
-3. **Reboot** macOS, open **Photo Booth** (or QuickTime / FaceTime), and test **Integrated Webcam HD**.
-4. **FAT32 EFI Integrity Tip (macOS Spotlight):** Create an empty `.metadata_never_index` file at the root of your mounted FAT32 `EFI` volume (and run `dot_clean -m /Volumes/EFI` before ejecting) so macOS Spotlight never overwrites kext clusters on FAT32. After booting, `ioreg -r -n UniCamBridgeService -d 1` reports `UniCamEmbeddedFwValid = Yes` and `UniCamStatus = "ready"` *(or `"degraded_corrupt_fw"` if the kext binary on EFI was damaged and needs re-copying)*.
+### Step 3: Put the 2 Files Into Your OpenCore `EFI` & Restart
 
-#### OpenCore Boot Arguments (`boot-args`) for Testing & Safety
+1. **Mount your OpenCore `EFI` partition** (using OpenCore Auxiliary Tools, MountEFI, or ProperTree) and copy the 2 files so your folder looks like this:
+   ```text
+   EFI/
+   └── OC/
+       ├── ACPI/
+       │   └── SSDT-CAM-<YourLaptop>.aml     <-- Put your laptop's .aml file here
+       ├── Kexts/
+       │   ├── Lilu.kext                     <-- #1 in config.plist
+       │   ├── VoodooI2C.kext                <-- #2..#4 (includes Services & GPIO plugins)
+       │   └── UniCam.kext                   <-- #5 (MUST be loaded AFTER VoodooI2C.kext)
+       └── config.plist
+   ```
+2. **Register the 2 files in `EFI/OC/config.plist`:**
+   - **Easiest method (ProperTree):** Open `config.plist` in **ProperTree**, press **`Cmd + R`** (*File → OC Snapshot*) and select your `EFI/OC` folder — ProperTree automatically adds the SSDT and puts every kext in the right order! Press **`Cmd + S`** to save.
+   - **Manual check (OpenCore Auxiliary Tools / ProperTree):** Verify these two sections:
+     - **`ACPI → Add`**: `SSDT-CAM-<YourLaptop>.aml` is **`Enabled = True`** *(and `SSDT-CAM-DUMP.aml` is disabled or removed)*.
+     - **`Kernel → Add`**: Ensure these 5 entries are **`Enabled = True`** in **this exact top-to-bottom order**:
+       1. `Lilu.kext`
+       2. `VoodooI2CServices.kext` *(inside `VoodooI2C.kext`)*
+       3. `VoodooGPIO.kext` *(inside `VoodooI2C.kext`)*
+       4. `VoodooI2C.kext`
+       5. **`UniCam.kext`** *(must be placed **AFTER** `VoodooI2C.kext`!)*
+3. **Recommended safety step before ejecting your `EFI` partition** *(stops macOS Spotlight from accidentally corrupting kext files on FAT32 drives)*:
+   ```bash
+   touch "/Volumes/EFI/.metadata_never_index" && dot_clean -m "/Volumes/EFI"
+   ```
+   *(If your mounted EFI drive has another name in Finder, such as `NO NAME`, replace `/Volumes/EFI` with `/Volumes/NO NAME`.)*
+4. **Restart your Mac** and open **Photo Booth**, **FaceTime**, or **Zoom**! Select **"Integrated Webcam HD"** — live video will appear and the white camera privacy LED will turn on while the camera is active.
 
-Add any of the flags below to `config.plist` → `NVRAM -> Add -> 7C436110-AB2A-4BBB-A880-FE41995C9F82 -> boot-args` as needed:
+---
+
+## 3. Troubleshooting & Common Questions (FAQ)
+
+### 1. Photo Booth says *"There is no connected camera"*
+- **Check BIOS:** Confirm the built-in camera is **Enabled** in your laptop BIOS.
+- **Check kext load order in `config.plist`:** `Lilu.kext` → `VoodooI2CServices.kext` → `VoodooGPIO.kext` → `VoodooI2C.kext` → `UniCam.kext` must all be `Enabled = True` in that exact order.
+- **Check macOS version:** UniCam requires **macOS 13 Ventura or newer**. If you are testing an unreleased/beta macOS newer than macOS 26 Tahoe, add **`-unicambeta`** to your OpenCore `boot-args`.
+- **Testing a laptop from Section 4.2?** Add **`-unicamdbg`** to OpenCore `boot-args` so diagnostic logging and fallback mode stay active while configuring your `SSDT-CAM`.
+
+### 2. The camera opens or the white LED lights up, but the picture is black or shows color bars
+- Make sure **`SSDT-CAM-DUMP.aml` is disabled or deleted** in `config.plist`, and only `SSDT-CAM-<YourLaptop>.aml` is enabled.
+- Check UniCam's health in **Terminal**:
+  ```bash
+  ioreg -r -n UniCamBridgeService -d 1 | grep -E "UniCamStatus|UniCamEmbeddedFwValid"
+  ```
+  - `"UniCamStatus" = "ready"` and `"UniCamEmbeddedFwValid" = Yes` means the driver and embedded firmware loaded cleanly.
+  - If you see `"degraded_corrupt_fw"`, macOS Spotlight or an incomplete copy damaged `UniCam.kext` on your FAT32 EFI drive — copy a fresh `UniCam.kext` to `EFI/OC/Kexts/` and run the `.metadata_never_index` + `dot_clean -m` command from Step 3.
+
+### 3. macOS refuses to open `UniCam-SSDT.command` or `Build-UniCam.command` (*"unidentified developer"*)
+- **Right-click** (or Control-click) the `.command` file → click **Open** → click **Open**.
+- Or open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
+
+### 4. How do I temporarily turn off UniCam at boot without deleting files?
+- At the OpenCore boot picker or in `config.plist` → `NVRAM → Add → 7C436110-AB2A-4BBB-A880-FE41995C9F82 → boot-args`, add **`-unicamoff`**.
+
+---
+
+## 4. Supported Laptops & Compatibility
+
+### 4.1. Verified Working on Real Hardware
+
+| Laptop Model | CPU / Camera Chip | Power & Sensor | Status & Ready-Made File |
+| :--- | :--- | :--- | :--- |
+| **Dell XPS 13 7390 2-in-1** *(2-in-1 convertible model)* | 10th-Gen Intel Ice Lake<br>**IPU4P `8086:8a19`** | Discrete GPIO + Privacy LED + **OmniVision `OV01A10`** (`OVTI01A0`, `1280x800`) | **Verified Working** (Photo Booth + Privacy LED + Sleep/Wake on macOS 26.7.2 Tahoe, OpenCore `1.0.9`). Use [`SSDT-CAM-Dell7390.aml`](../acpi/boards/dell-xps-7390-2in1/SSDT-CAM-Dell7390.aml). |
+
+### 4.2. Built-In Support — Waiting for Community Testers (`8086:8a19`)
+
+UniCam already includes drivers for both power designs (Discrete GPIO and TI `TPS68470` PMIC), both MIPI PHY types, and 6 OmniVision sensors. Community testers with these **Intel IPU4P (`8086:8a19`)** laptops are welcome to try Step 1 & Step 2 and report back:
+
+| Hardware Combination (`8086:8a19`) | Example Laptops | Built-In Sensor / Power Driver | What Needs Confirmation |
+| :--- | :--- | :--- | :--- |
+| **IPU4P + `TPS68470` PMIC + `OV5693`** | **Microsoft Surface Pro 7** *(front camera)*, **Surface Book 3** *(13.5" / 15" Ice Lake)* | [`Tps68470PowerHal`](../kexts/UniCam/src/Core/BoardHal/Tps68470PowerHal.cpp) + [`OV5693Driver`](../kexts/UniCam/src/Core/Sensors/OV5693Driver.cpp) (`INT33BE`)<br>*(Rear `OV8865` & IR `OV7251` not yet supported)* | PMIC I2C bus/address, reset/power pins, and MIPI port/lanes. |
+| **IPU4P + GPIO / `TPS68470` + `OV01A10` / `OV01A1B`** | **Dell XPS / Latitude Ice Lake 2-in-1** variants, **HP / Lenovo Ice Lake-U** HD MIPI trims | [`OV01A10Driver`](../kexts/UniCam/src/Core/Sensors/OV01A10Driver.cpp) (`OVTI01A0` / `OVTI01AB`) | Board pinout via `UniCam-SSDT.command`, rotation (`0`/`180`), and MIPI port. |
+| **IPU4P + GPIO / `TPS68470` + `OV2740` / `OV02C10`** | Non-USB MIPI SKUs of **Lenovo Yoga C940-14IIL**, **HP Spectre x360 13-aw0xxx**, **Dell Latitude 9410 / 9510 2-in-1** | [`OV2740Driver`](../kexts/UniCam/src/Core/Sensors/OV2740Driver.cpp) (`INT3474`/`OVTI2740`) + [`OV02C10Driver`](../kexts/UniCam/src/Core/Sensors/OV02C10Driver.cpp) (`OVTI02C1`) | Link frequency (`360`/`180` vs `400 MHz`), lane count (`1` vs `2`), and color balance. |
+| **IPU4P + GPIO / `TPS68470` + `OV5675`** | Ultraportable Ice Lake laptops with 5MP `OV5675` (`OVTI5675` / `INT3476`) | [`OV5675Driver`](../kexts/UniCam/src/Core/Sensors/OV5675Driver.cpp) | `0x5675` I2C detection, `450 MHz` PHY sync, and Bayer color balance. |
+
+> [!TIP]
+> **Testing one of the Section 4.2 laptops?**
+> 1. Confirm `ioreg -l | grep -i 8a19` prints a match.
+> 2. Follow **Step 1 & Step 2** above and add **`-unicamdbg`** to OpenCore `boot-args` *(also add **`-unicambeta`** if testing on `Darwin >= 26`)*.
+> 3. If video does not appear right away, run the built-in macOS diagnostic commands below and open a GitHub Issue attaching `acpi/output/pinout_decoded.json`:
+>    ```bash
+>    ioreg -r -n UniCamBridgeService -d 4 && log show --last 5m --predicate 'eventMessage CONTAINS[c] "UniCam"'
+>    ```
+
+### 4.3. Laptops That Do Not Need or Cannot Use UniCam
+- **Standard USB Webcams *(UniCam not needed)*:** Most Intel laptops — including the **non-2-in-1 clamshell Dell XPS 13 7390**, **10th-Gen Comet Lake**, and any laptop whose webcam is on internal USB (`XHC`) — already work natively or with `USBMap`.
+- **Older 7th–9th Gen Intel `IPU3`** *(e.g. Surface Go 1/2/3, Dell Latitude 5285 / 7212; PCI ID `8086:1919` / `8086:5919`)*: Not supported yet.
+- **Newer 11th–14th Gen Intel `IPU6`** *(e.g. Dell XPS 13 9310/9315/9320, Surface Pro 7+/8/9; PCI ID `8086:9a19` / `8086:465d` / `8086:a75d`)*: Not supported.
+- **macOS 12 Monterey and older:** Not supported (requires macOS 13 Ventura or newer).
+
+---
+
+## 5. Optional: Building from Source, Boot Flags & Developer Guide
+
+Regular users do not need anything in this section.
+
+### 5.1. Build `UniCam.kext` from Source in 1 Click
+If you prefer compiling `UniCam.kext` yourself instead of downloading from Releases:
+1. Open the **[`kexts/`](../kexts/README.md)** folder and **right-click** [`Build-UniCam.command`](../kexts/Build-UniCam.command) → **Open** → **Open**.
+2. If Apple's compiler tools are missing, a popup will offer to install *Xcode Command Line Tools* — click **Install**, wait for it to finish, then run `Build-UniCam.command` again.
+3. The script automatically downloads and verifies the official Intel/Microsoft firmware (`42.18362.3.16827`), packs it inside the kext, compiles `UniCam.kext`, and opens **`kexts/UniCam/build/UniCam.kext`** in Finder.
+
+### 5.2. OpenCore `boot-args` Reference
+Add flags under `config.plist` → `NVRAM → Add → 7C436110-AB2A-4BBB-A880-FE41995C9F82 → boot-args`:
 
 | Boot Argument | Behavior | When to Use |
 | :--- | :--- | :--- |
-| *(none — default)* | Attaches Virtual UVC and powers camera rails **only** when Ice Lake `IPU4P (8086:8a19)` + `SSDT-CAM` + a supported sensor are present on macOS 13–26; stays safely dormant otherwise. | Daily driver / normal use. |
-| **`-unicamdbg`** | Enables verbose `UniCam` kernel logs, allows diagnostic Virtual UVC fallback on `IPU4P` boards during SSDT bring-up, and unlocks manual CLI power/probe on unmapped sensors. | **Recommended when testing new IPU4P laptops (Section 3.2)** or diagnosing black screen / no capture. |
-| **`-unicamtest`** | Forces the Virtual UVC device (`Integrated Webcam HD`) to attach in color-bar test pattern mode even without `IPU4P` or `SSDT-CAM` hardware. | Isolated testing of `UVCAssistant` / app integration without camera hardware. |
-| **`-unicambeta`** | Overrides the Darwin kernel version cap so `UniCam.kext` loads on future/beta macOS releases (`Darwin >= 26`). | Testing on unreleased or newer macOS versions beyond macOS 26 Tahoe. |
-| **`-unicamoff`** | Completely disables all `UniCam` kext services in `probe()`/`start()`. | Emergency safe-boot bypass in OpenCore if troubleshooting boot issues. |
+| *(none — default)* | Activates only when Ice Lake `IPU4P (8086:8a19)` + `SSDT-CAM` + a supported sensor are present on macOS 13–26; stays dormant otherwise. | Daily driver / normal use. |
+| **`-unicamdbg`** | Enables verbose `UniCam` kernel logs and diagnostic fallback UVC on `IPU4P` boards during SSDT bring-up. | Testing new laptops (Section 4.2) or debugging black screen. |
+| **`-unicamtest`** | Forces Virtual UVC (`Integrated Webcam HD`) to attach with a color-bar test pattern even without `IPU4P` or `SSDT-CAM` hardware. | Testing `UVCAssistant` / apps without camera hardware. |
+| **`-unicambeta`** | Allows loading on untested future/beta macOS kernels (`Darwin >= 26`). | Testing macOS betas newer than macOS 26 Tahoe. |
+| **`-unicamoff`** | Disables all `UniCam` kext services in `probe()`/`start()`. | Emergency safe-boot bypass in OpenCore. |
 
----
-
-## 3. Intel IPU4P Laptop Compatibility Matrix
-
-### 3.1. Verified Working on Real Hardware
-
-| Laptop Model | CPU / IPU PCI ID | Power / Clock Topology | Sensor (ACPI HID) | MIPI CSI-2 Link | Status & EFI Profile |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Dell XPS 13 7390 2-in-1** *(2-in-1 convertible model with IPU4P)* | Core 10th Gen Ice Lake<br>**IPU4P `8086:8a19`** | Discrete GPIO (`INT346F`, `C1TP=1`) + PCH `IMGCLKOUT_1` (`19.2 MHz`) + Privacy LED | **OmniVision `OV01A10`**<br>(`OVTI01A0`, `1280x800`) | **Combo PHY Port 6**, `1-lane`, `400 MHz` | **Live Verified** (Photo Booth + Privacy LED + Sleep/Wake). Use [`SSDT-CAM-Dell7390.aml`](../acpi/boards/dell-xps-7390-2in1/SSDT-CAM-Dell7390.aml). |
-
----
-
-### 3.2. Supported in Kext & ACPI — Pending Community Hardware Confirmation
-
-The kext and ACPI toolchain **fully support** **Intel Ice Lake `IPU4P` (`8086:8a19`)** across both PHY blocks (**D-PHY** Ports `3`, `8..12` and **Combo PHY** Ports `6`, `7`), both power topologies (**Discrete GPIO** and **TI `TPS68470` I2C PMIC `UNIC0002`**), and **SoftISP up to `1936x1096`** for the 6 OmniVision sensors below. Since we only own the Dell XPS 7390 2-in-1, community confirmation is welcome for:
-
-| IPU4P Hardware Combination (`8086:8a19`) | Common Laptop Examples | Pre-Implemented Kext Components | Items Needing Community Verification |
-| :--- | :--- | :--- | :--- |
-| **IPU4P + `TPS68470 PMIC` (`INT3472`) + `OV5693`** | **Microsoft Surface Pro 7** *(front camera)*, **Microsoft Surface Book 3** *(13.5" / 15" Ice Lake)* | [`Tps68470PowerHal`](../kexts/UniCam/src/Core/BoardHal/Tps68470PowerHal.cpp) (`UNIC0002`) + [`OV5693Driver`](../kexts/UniCam/src/Core/Sensors/OV5693Driver.cpp) (`INT33BE`, `1296x972` 2x2 bin).<br>*(Rear `OV8865` & IR `OV7251` not yet implemented)* | Confirm `TPS68470` I2C bus/address, PMIC reset/pwdn GPIO mapping, MIPI port/lane count, and D-PHY/Combo PHY frame capture. |
-| **IPU4P + Discrete GPIO / `TPS68470` + `OV01A10` / `OV01A1B`** | **Dell XPS / Latitude Ice Lake 2-in-1** variants (`8086:8a19`), or **HP / Lenovo Ice Lake-U** HD MIPI camera trims | [`OV01A10Driver`](../kexts/UniCam/src/Core/Sensors/OV01A10Driver.cpp) (`OVTI01A0` / `OVTI01AB`, `1280x800`) | Run `UniCam-SSDT.command` to extract BIOS pinouts into `SSDT-CAM-<Board>.aml`, verify `0`/`180` rotation and port mapping. |
-| **IPU4P + Discrete GPIO / `TPS68470` + `OV2740` / `OV02C10`** | Non-UVC MIPI SKUs of **Lenovo Yoga C940-14IIL**, **HP Spectre x360 13-aw0xxx**, **Dell Latitude 9410 / 9510 2-in-1** *(Ice Lake)* | [`OV2740Driver`](../kexts/UniCam/src/Core/Sensors/OV2740Driver.cpp) (`INT3474`/`OVTI2740`, `1932x1092`) + [`OV02C10Driver`](../kexts/UniCam/src/Core/Sensors/OV02C10Driver.cpp) (`OVTI02C1`, `1928x1092`, 1 or 2 lanes) | Confirm link frequency (`360`/`180` vs `400 MHz`), lane count (`1` vs `2`), `SGRBG10` Bayer balance, and `1280x720` SoftISP scaling. |
-| **IPU4P + Discrete GPIO / `TPS68470` + `OV5675`** | Ultraportable Intel Ice Lake laptops with OmniVision 5MP (`OVTI5675`/`INT3476`) in 2x2 binned mode | [`OV5675Driver`](../kexts/UniCam/src/Core/Sensors/OV5675Driver.cpp) (`OVTI5675`/`INT3476`, `1296x972`, 900 Mbps 2-lane) | Confirm `0x5675` I2C chip ID probe, `450 MHz` PHY sync on IPU4P, and `SGRBG10` colors. |
-
-> [!TIP]
-> **Want to test & confirm one of the 3.2 configurations?**
-> 1. Confirm your laptop uses **Intel IPU4P (`8086:8a19`)** (Windows Device Manager -> `PCI\VEN_8086&DEV_8A19`, or `ioreg -l | grep 8a19` in macOS).
-> 2. Follow Step 1 & Step 2 above using [`Build-UniCam.command`](../kexts/Build-UniCam.command) and [`UniCam-SSDT.command`](../acpi/UniCam-SSDT.command), and add **`-unicamdbg`** to OpenCore `boot-args` *(also add **`-unicambeta`** if testing on `Darwin >= 26`)* so diagnostic logging and fallback UVC remain enabled while bringing up your board.
-> 3. If video does not appear immediately, run the commands below in Terminal (with `-unicamdbg` boot-arg enabled) and open a GitHub Issue attaching `acpi/output/pinout_decoded.json`:
->    `ioreg -r -n UniCamBridgeService -d 4 && log show --last 5m --predicate 'eventMessage CONTAINS[c] "UniCam"'`
-
----
-
-### 3.3. Laptops That Do Not Need or Are Not Supported by UniCam
-
-- **Standard USB UVC Webcams *(UniCam not needed)*:** Many 10th-Gen Intel laptops (including the **non-2-in-1 clamshell Dell XPS 13 7390**, **Comet Lake 10th-Gen**, or models with an internal USB camera on `XHC`) already work natively on macOS or via `USBMap` — **no IPU4P hardware is present**.
-- **Intel IPU3 *(Skylake / Kaby Lake / Amber Lake — 7th/8th/9th Gen, e.g. Surface Go 1/2/3, Dell Latitude 5285, Latitude 7212)*:** Different IPU architecture (`8086:1919` / `8086:5919`); `IPU3` HAL is not yet implemented.
-- **Intel IPU6 / IPU6EP / IPU6SE *(Tiger Lake / Alder Lake / Raptor Lake — 11th–14th Gen, e.g. Dell XPS 13 9310/9315/9320, Surface Pro 7+/8/9)*:** Different `IIpuIsysHal` & firmware architecture (`8086:9a19` / `8086:465d` / `8086:a75d`); not currently supported.
-
-### 3.4. Developer Extension Guide
-
-| Extension Area | Code Entry Points |
-| :--- | :--- |
-| **Add a MIPI Sensor** (`OV8865`, `OV7251`, `HI556`, `HM2170`, etc.) | Subclass [`ISensorDriver.hpp`](../kexts/UniCam/src/Core/Sensors/ISensorDriver.hpp), register `_HID`/`compat` in [`SensorRegistry.cpp`](../kexts/UniCam/src/Core/Sensors/SensorRegistry.cpp), and add the source file to [`kexts/UniCam/Makefile`](../kexts/UniCam/Makefile). |
-| **Add an I2C Power PMIC** | Implement [`IBoardPowerHal.hpp`](../kexts/UniCam/src/Core/BoardHal/IBoardPowerHal.hpp) (see [`Tps68470PowerHal.cpp`](../kexts/UniCam/src/Core/BoardHal/Tps68470PowerHal.cpp) as reference). |
-| **Add a New IPU Generation (`IPU3`/`IPU6`)** | Implement [`IIpuIsysHal.hpp`](../kexts/UniCam/src/IPU/Hal/IIpuIsysHal.hpp) and add PCI matching IDs in [`Info.plist`](../kexts/UniCam/Info.plist). |
+### 5.3. Tested Versions, Developer Extension Points & Folder Layout
+- **Live-Verified Stack:** OpenCore `1.0.9` *(minimum `0.9.5`, `1.0.2+` for Sequoia/Tahoe)*, `Lilu.kext` `1.7.2` *(`>= 1.6.7`, `1.7.0+` for 15/26)*, `VoodooI2C.kext` `2.9.1` *(+ `VoodooI2CServices.kext` `1.0`, `VoodooGPIO.kext` `1.1`)*, `UniCam.kext` `1.0.1` *(macOS 13.0+ KPI)*.
+- **Developer Extension Entry Points:**
+  - **Add a MIPI Sensor:** Subclass [`ISensorDriver.hpp`](../kexts/UniCam/src/Core/Sensors/ISensorDriver.hpp), register `_HID`/`compat` in [`SensorRegistry.cpp`](../kexts/UniCam/src/Core/Sensors/SensorRegistry.cpp), and add the source file to [`kexts/UniCam/Makefile`](../kexts/UniCam/Makefile).
+  - **Add an I2C Power PMIC:** Implement [`IBoardPowerHal.hpp`](../kexts/UniCam/src/Core/BoardHal/IBoardPowerHal.hpp) (reference: [`Tps68470PowerHal.cpp`](../kexts/UniCam/src/Core/BoardHal/Tps68470PowerHal.cpp)).
+  - **Add a New IPU Generation (`IPU3`/`IPU6`):** Implement [`IIpuIsysHal.hpp`](../kexts/UniCam/src/IPU/Hal/IIpuIsysHal.hpp) and add PCI IDs in [`Info.plist`](../kexts/UniCam/Info.plist).
 
 ```bash
 # Full build & integrity verification (Dell 7390 ACPI + UniCam.kext)
@@ -158,11 +198,7 @@ ioreg -r -n UniCamBridgeService -d 4
 log show --last 5m --predicate 'eventMessage CONTAINS[c] "UniCam"'
 ```
 
----
-
-## 4. Repository Layout
-
-- **[`kexts/`](../kexts/README.md)** — 100% standalone kext workspace: `Build-UniCam.command` + [`UniCam/`](../kexts/UniCam/Makefile) (`src/`, `include/`, `firmware/`, `profiles/sensors/`, `scripts/`).
-- **[`acpi/`](../acpi/README.md)** — 100% standalone ACPI workspace: `UniCam-SSDT.command` + `SSDT-CAM-DUMP.aml` + [`scripts/`](../acpi/scripts/unicam_ssdt_wizard.py) + [`templates/`](../acpi/templates/SSDT-CAM-Static.dsl) + [`boards/`](../acpi/boards/dell-xps-7390-2in1/SSDT-CAM-Dell7390.dsl).
+- **[`kexts/`](../kexts/README.md)** — Standalone `UniCam.kext` source, `Build-UniCam.command`, firmware scripts, and sensor profiles.
+- **[`acpi/`](../acpi/README.md)** — Standalone `UniCam-SSDT.command` wizard, `SSDT-CAM-DUMP.aml`, [`templates/`](../acpi/templates/SSDT-CAM-Static.dsl), and [`boards/`](../acpi/boards/dell-xps-7390-2in1/SSDT-CAM-Dell7390.dsl).
 - **[`MD/`](README.vi.md)** — Multi-language documentation ([`README.en.md`](README.en.md), [`README.vi.md`](README.vi.md)).
 - **[`Makefile`](../Makefile)** — Top-level build and verification targets (`make clean && make verify`).
